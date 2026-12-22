@@ -1,5 +1,5 @@
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, MapPin, Calendar, Trash2, Copy, Check, ExternalLink } from 'lucide-react'
+import { X, MapPin, Calendar, Trash2, Copy, Check, ExternalLink, Pencil } from 'lucide-react'
 import { useState } from 'react'
 import type { Trip } from '../types'
 import { formatDate, moodConfig } from '../data'
@@ -8,12 +8,33 @@ type Props = {
   trip: Trip | null
   onClose: () => void
   onDelete: (id: number) => void
+  onEdit?: (trip: Trip) => void
 }
 
-export default function TripDetailModal({ trip, onClose, onDelete }: Props) {
+function getTripStatusBadge(trip: Trip) {
+  const today = new Date().toISOString().split('T')[0]
+  const start = String(trip.start_date || '').split('T')[0]
+  const end = String(trip.end_date || '').split('T')[0]
+  if (trip.status === 'planned' || (trip.status !== 'completed' && start > today)) {
+    return { label: 'Planned', className: 'bg-[#FCEAE6]/90 text-[#C9472D]' }
+  }
+  if (trip.status !== 'completed' && start <= today && end > today) {
+    return { label: 'In Progress', className: 'bg-[#EAF3FC]/90 text-[#2D7DD2]' }
+  }
+  return { label: 'Completed', className: 'bg-emerald-50/90 text-emerald-700' }
+}
+
+export default function TripDetailModal({ trip, onClose, onDelete, onEdit }: Props) {
   const [copied, setCopied] = useState(false)
 
   const mood = trip ? (moodConfig[trip.mood] || moodConfig.sunny) : moodConfig.sunny
+  const statusBadge = trip ? getTripStatusBadge(trip) : null
+  const highlightList = trip?.highlights
+    ? trip.highlights
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : []
 
   function handleCopy() {
     if (!trip) return
@@ -46,30 +67,46 @@ export default function TripDetailModal({ trip, onClose, onDelete }: Props) {
             transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
             className="relative w-full max-w-lg bg-[#FAF8F5] rounded-3xl overflow-hidden shadow-2xl border border-[#EDE5DB] z-10"
           >
-            {/* Header Banner with Mood Accent */}
-            <div className={`relative h-36 ${mood.artBg} p-6 flex flex-col justify-between overflow-hidden`}>
-              <div className={`absolute w-36 h-36 -right-8 -bottom-12 rounded-full ${mood.artCircle} group-hover:scale-105 transition-transform duration-500`} />
+            {/* Header Banner with Real Photo or Mood Accent */}
+            <div className={`relative h-44 ${trip.photo_data ? 'bg-[#2B231D]' : mood.artBg} p-6 flex flex-col justify-between overflow-hidden`}>
+              {trip.photo_data ? (
+                <>
+                  <img src={trip.photo_data} alt={trip.title} className="absolute inset-0 w-full h-full object-cover" />
+                  <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-transparent to-black/45" />
+                </>
+              ) : (
+                <div className={`absolute w-36 h-36 -right-8 -bottom-12 rounded-full ${mood.artCircle} group-hover:scale-105 transition-transform duration-500`} />
+              )}
               
-              <div className="relative z-10 flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/80 backdrop-blur-md text-xs font-medium text-[#2B231D] shadow-xs">
-                  <span>{mood.icon}</span>
-                  <span className="capitalize">{mood.label} Journey</span>
-                </span>
+              <div className="relative z-10 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/85 backdrop-blur-md text-xs font-medium text-[#2B231D] shadow-xs">
+                    <span>{mood.icon}</span>
+                    <span className="capitalize">{mood.label}</span>
+                  </span>
+                  {statusBadge && (
+                    <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-mono font-semibold uppercase tracking-wide backdrop-blur-md ${statusBadge.className}`}>
+                      {statusBadge.label}
+                    </span>
+                  )}
+                </div>
 
                 <motion.button
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
                   onClick={onClose}
-                  className="w-8 h-8 rounded-full bg-black/15 hover:bg-black/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-black/25 hover:bg-black/40 text-white flex items-center justify-center transition-colors cursor-pointer"
                   aria-label="Close"
                 >
                   <X className="w-4 h-4" />
                 </motion.button>
               </div>
 
-              <div className="relative z-10">
-                <span className="text-3xl sm:text-4xl leading-none">{mood.icon}</span>
-              </div>
+              {!trip.photo_data && (
+                <div className="relative z-10">
+                  <span className="text-3xl sm:text-4xl leading-none">{mood.icon}</span>
+                </div>
+              )}
             </div>
 
             {/* Modal Content */}
@@ -97,11 +134,38 @@ export default function TripDetailModal({ trip, onClose, onDelete }: Props) {
                 <p className="text-sm font-serif leading-relaxed text-[#4A3F35] whitespace-pre-line italic">
                   "{trip.note || 'No notes added for this memory.'}"
                 </p>
+                {highlightList.length > 0 && (
+                  <div className="mt-3 pt-3 border-t border-[#F5F0EA] flex flex-wrap gap-1.5">
+                    {highlightList.map((h, i) => (
+                      <span
+                        key={i}
+                        className="px-2 py-0.5 rounded-full bg-[#FAF8F5] border border-[#EDE5DB] text-[10px] text-[#5C4D3C]"
+                      >
+                        • {h}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Actions Bar */}
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#EDE5DB]">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {onEdit && (
+                    <motion.button
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={() => {
+                        onEdit(trip)
+                        onClose()
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#2B231D] hover:bg-black text-white text-xs font-medium transition-colors cursor-pointer shadow-2xs"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-[#E8654A]" />
+                      <span>Edit</span>
+                    </motion.button>
+                  )}
+
                   <motion.button
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.97 }}

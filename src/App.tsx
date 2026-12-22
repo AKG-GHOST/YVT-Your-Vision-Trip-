@@ -11,7 +11,7 @@ import TripDetailModal from './components/TripDetailModal'
 import WishlistView from './components/WishlistView'
 import ProfileView from './components/ProfileView'
 import AuthPage from './components/AuthPage'
-import type { User, Trip, Tab, WishlistItem } from './types'
+import type { User, Trip, Tab, WishlistItem, TravelStyle, VehicleType } from './types'
 
 // Helper to safely parse JSON without crashing on HTML
 async function safeJson<T = any>(res: Response): Promise<{ ok: boolean; data: T | null; error?: string }> {
@@ -49,6 +49,7 @@ export default function App() {
   const [wishlist, setWishlist] = useState<WishlistItem[]>([])
 
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [editingTrip, setEditingTrip] = useState<Trip | null>(null)
   const [selectedTrip, setSelectedTrip] = useState<Trip | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [showSearch, setShowSearch] = useState(false)
@@ -213,18 +214,24 @@ export default function App() {
     setActiveTab('home')
   }
 
-  // Save new trip to backend
-  async function handleSaveTrip(newTrip: Trip) {
+  // Save new trip or update existing trip on backend
+  async function handleSaveTrip(tripPayload: Trip) {
     try {
-      const res = await authFetch('/api/trips', {
-        method: 'POST',
-        body: JSON.stringify(newTrip),
+      const isEdit = Boolean(tripPayload.id)
+      const res = await authFetch(isEdit ? `/api/trips/${tripPayload.id}` : '/api/trips', {
+        method: isEdit ? 'PUT' : 'POST',
+        body: JSON.stringify(tripPayload),
       })
       const parsed = await safeJson<Trip>(res)
       if (!parsed.ok || !parsed.data) {
         throw new Error(parsed.error || 'Failed to save journey.')
       }
-      setTrips((prev) => [parsed.data!, ...prev])
+      if (isEdit) {
+        setTrips((prev) => prev.map((t) => (t.id === parsed.data!.id ? parsed.data! : t)))
+      } else {
+        setTrips((prev) => [parsed.data!, ...prev])
+      }
+      setEditingTrip(null)
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Could not save trip.')
     }
@@ -267,11 +274,19 @@ export default function App() {
     setWishlist((prev) => prev.filter((w) => w.id !== id))
   }
 
-  // Update profile / password
-  async function handleUpdateProfile(name: string, currentPassword?: string, newPassword?: string) {
+  // Update profile / travel personality / password
+  async function handleUpdateProfile(payload: {
+    name: string
+    travel_style?: TravelStyle
+    home_base?: string
+    bio?: string
+    preferred_vehicle?: VehicleType
+    currentPassword?: string
+    newPassword?: string
+  }) {
     const res = await authFetch('/api/auth/profile', {
       method: 'PUT',
-      body: JSON.stringify({ name, currentPassword, newPassword }),
+      body: JSON.stringify(payload),
     })
     const parsed = await safeJson<{ user: User }>(res)
     if (!parsed.ok || !parsed.data?.user) {
@@ -362,7 +377,10 @@ export default function App() {
               />
 
               {/* AI Route Planner Card */}
-              <RoutePlannerCard />
+              <RoutePlannerCard
+                authFetch={authFetch}
+                defaultVehicle={user?.preferred_vehicle || 'car'}
+              />
 
               {/* Recent Trips / Journal Archive */}
               <TripList
@@ -423,6 +441,7 @@ export default function App() {
                 user={user}
                 trips={trips}
                 wishlist={wishlist}
+                authFetch={authFetch}
                 onLogout={handleLogout}
                 onUpdateProfile={handleUpdateProfile}
               />
@@ -444,7 +463,11 @@ export default function App() {
       {/* Modals */}
       <TripDialog
         open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
+        editingTrip={editingTrip}
+        onClose={() => {
+          setDialogOpen(false)
+          setEditingTrip(null)
+        }}
         onSave={handleSaveTrip}
       />
 
@@ -452,6 +475,10 @@ export default function App() {
         trip={selectedTrip}
         onClose={() => setSelectedTrip(null)}
         onDelete={handleDeleteTrip}
+        onEdit={(trip) => {
+          setEditingTrip(trip)
+          setDialogOpen(true)
+        }}
       />
     </div>
   )

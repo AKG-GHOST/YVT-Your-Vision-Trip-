@@ -108,6 +108,10 @@ export async function initSchema() {
               email TEXT UNIQUE NOT NULL,
               name TEXT NOT NULL,
               password_hash TEXT NOT NULL,
+              travel_style TEXT DEFAULT 'editorial',
+              home_base TEXT DEFAULT '',
+              bio TEXT DEFAULT '',
+              preferred_vehicle TEXT DEFAULT 'car',
               created_at TIMESTAMPTZ DEFAULT NOW()
             );
           `)
@@ -124,6 +128,9 @@ export async function initSchema() {
               end_date DATE NOT NULL,
               note TEXT DEFAULT '',
               mood TEXT DEFAULT 'sunny',
+              status TEXT DEFAULT 'auto',
+              photo_data TEXT DEFAULT '',
+              highlights TEXT DEFAULT '',
               created_at TIMESTAMPTZ DEFAULT NOW()
             );
           `)
@@ -142,31 +149,66 @@ export async function initSchema() {
             );
           `)
 
-          // 4. Safe column migrations for existing tables
+          // 4. Saved routes table (foreign key to users)
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS saved_routes (
+              id SERIAL PRIMARY KEY,
+              user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              user_email TEXT,
+              title TEXT NOT NULL,
+              prompt TEXT NOT NULL,
+              origin TEXT NOT NULL,
+              destination TEXT NOT NULL,
+              distance TEXT DEFAULT '',
+              duration TEXT DEFAULT '',
+              provider TEXT DEFAULT 'osm_live',
+              preferences_json TEXT DEFAULT '{}',
+              route_json TEXT NOT NULL,
+              created_at TIMESTAMPTZ DEFAULT NOW()
+            );
+          `)
+
+          // 5. Safe column migrations for existing tables
           await client.query(`
             DO $$
             BEGIN
-              IF NOT EXISTS (
-                SELECT 1 FROM information_schema.columns 
-                WHERE table_name = 'trips' AND column_name = 'user_email'
-              ) THEN
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'travel_style') THEN
+                ALTER TABLE users ADD COLUMN travel_style TEXT DEFAULT 'editorial';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'home_base') THEN
+                ALTER TABLE users ADD COLUMN home_base TEXT DEFAULT '';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'bio') THEN
+                ALTER TABLE users ADD COLUMN bio TEXT DEFAULT '';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'preferred_vehicle') THEN
+                ALTER TABLE users ADD COLUMN preferred_vehicle TEXT DEFAULT 'car';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'trips' AND column_name = 'user_email') THEN
                 ALTER TABLE trips ADD COLUMN user_email TEXT;
               END IF;
-              
-              IF NOT EXISTS (
-                SELECT 1 FROM information_schema.columns 
-                WHERE table_name = 'wishlists' AND column_name = 'user_email'
-              ) THEN
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'trips' AND column_name = 'status') THEN
+                ALTER TABLE trips ADD COLUMN status TEXT DEFAULT 'auto';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'trips' AND column_name = 'photo_data') THEN
+                ALTER TABLE trips ADD COLUMN photo_data TEXT DEFAULT '';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'trips' AND column_name = 'highlights') THEN
+                ALTER TABLE trips ADD COLUMN highlights TEXT DEFAULT '';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'wishlists' AND column_name = 'user_email') THEN
                 ALTER TABLE wishlists ADD COLUMN user_email TEXT;
               END IF;
             END $$;
           `)
 
-          // 5. Query and data isolation indexes
+          // 6. Query and data isolation indexes
           await client.query(`CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id);`)
           await client.query(`CREATE INDEX IF NOT EXISTS idx_trips_email ON trips(LOWER(user_email));`)
           await client.query(`CREATE INDEX IF NOT EXISTS idx_wishlists_user ON wishlists(user_id);`)
           await client.query(`CREATE INDEX IF NOT EXISTS idx_wishlists_email ON wishlists(LOWER(user_email));`)
+          await client.query(`CREATE INDEX IF NOT EXISTS idx_saved_routes_user ON saved_routes(user_id);`)
+          await client.query(`CREATE INDEX IF NOT EXISTS idx_saved_routes_email ON saved_routes(LOWER(user_email));`)
           await client.query(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(LOWER(email));`)
 
           await client.query('COMMIT')
@@ -190,6 +232,10 @@ export async function initSchema() {
             email TEXT UNIQUE NOT NULL COLLATE NOCASE,
             name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
+            travel_style TEXT DEFAULT 'editorial',
+            home_base TEXT DEFAULT '',
+            bio TEXT DEFAULT '',
+            preferred_vehicle TEXT DEFAULT 'car',
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
           );
 
@@ -203,6 +249,9 @@ export async function initSchema() {
             end_date TEXT NOT NULL,
             note TEXT DEFAULT '',
             mood TEXT DEFAULT 'sunny',
+            status TEXT DEFAULT 'auto',
+            photo_data TEXT DEFAULT '',
+            highlights TEXT DEFAULT '',
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
           );
 
@@ -217,14 +266,44 @@ export async function initSchema() {
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
           );
 
+          CREATE TABLE IF NOT EXISTS saved_routes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            user_email TEXT,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            distance TEXT DEFAULT '',
+            duration TEXT DEFAULT '',
+            provider TEXT DEFAULT 'osm_live',
+            preferences_json TEXT DEFAULT '{}',
+            route_json TEXT NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          );
+
           CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id);
           CREATE INDEX IF NOT EXISTS idx_trips_email ON trips(user_email);
           CREATE INDEX IF NOT EXISTS idx_wishlists_user ON wishlists(user_id);
           CREATE INDEX IF NOT EXISTS idx_wishlists_email ON wishlists(user_email);
+          CREATE INDEX IF NOT EXISTS idx_saved_routes_user ON saved_routes(user_id);
+          CREATE INDEX IF NOT EXISTS idx_saved_routes_email ON saved_routes(user_email);
         `)
 
-        try { sqliteDb.exec('ALTER TABLE trips ADD COLUMN user_email TEXT;') } catch (_) {}
-        try { sqliteDb.exec('ALTER TABLE wishlists ADD COLUMN user_email TEXT;') } catch (_) {}
+        const sqliteMigrations = [
+          "ALTER TABLE users ADD COLUMN travel_style TEXT DEFAULT 'editorial';",
+          "ALTER TABLE users ADD COLUMN home_base TEXT DEFAULT '';",
+          "ALTER TABLE users ADD COLUMN bio TEXT DEFAULT '';",
+          "ALTER TABLE users ADD COLUMN preferred_vehicle TEXT DEFAULT 'car';",
+          'ALTER TABLE trips ADD COLUMN user_email TEXT;',
+          "ALTER TABLE trips ADD COLUMN status TEXT DEFAULT 'auto';",
+          "ALTER TABLE trips ADD COLUMN photo_data TEXT DEFAULT '';",
+          "ALTER TABLE trips ADD COLUMN highlights TEXT DEFAULT '';",
+          'ALTER TABLE wishlists ADD COLUMN user_email TEXT;',
+        ]
+        for (const sql of sqliteMigrations) {
+          try { sqliteDb.exec(sql) } catch (_) {}
+        }
 
         schemaInitialized = true
         console.log('[TripTrail DB] Local SQLite schema verified successfully.')

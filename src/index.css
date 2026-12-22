@@ -1,4 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&display=swap');
+@import "leaflet/dist/leaflet.css";
 @import "tailwindcss";
 
 @theme {
@@ -85,4 +86,62 @@ html {
 ::-webkit-scrollbar-thumb {
   background: #ddd2c4;
   border-radius: 10px;
+}
+
+/* Warm editorial styling for interactive Leaflet map */
+.triptrail-map .leaflet-tile-pane {
+  filter: saturate(0.88) sepia(0.08) contrast(0.98);
+}
+
+.triptrail-map .leaflet-control-zoom {
+  border: 1px solid #ddd2c4 !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(45, 38, 32, 0.08) !important;
+}
+
+.triptrail-map .leaflet-control-zoom a {
+  background: rgba(250, 248, 245, 0.94) !important;
+  color: #2b231d !important;
+  border-bottom-color: #ede5db !important;
+  width: 30px !important;
+  height: 30px !important;
+  line-height: 29px !important;
+  font-size: 14px !important;
+}
+
+.triptrail-map .leaflet-control-zoom a:hover {
+  background: #ffffff !important;
+  color: #e8654a !important;
+}
+
+.triptrail-map .leaflet-popup-content-wrapper {
+  border-radius: 14px;
+  border: 1px solid #ede5db;
+  background: #faf8f5;
+  color: #2b231d;
+  box-shadow: 0 10px 26px rgba(43, 35, 29, 0.14);
+  padding: 0;
+}
+
+.triptrail-map .leaflet-popup-content {
+  margin: 10px 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+.triptrail-map .leaflet-popup-tip {
+  background: #faf8f5;
+  border: 1px solid #ede5db;
+}
+
+.triptrail-map .leaflet-control-attribution {
+  font-size: 9px !important;
+  background: rgba(250, 248, 245, 0.82) !important;
+  color: #8a7968 !important;
+  border-top-left-radius: 6px;
+}
+
+.triptrail-pin {
+  background: transparent !important;
+  border: none !important;
 }

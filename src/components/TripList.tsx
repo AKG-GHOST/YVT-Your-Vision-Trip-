@@ -123,15 +123,42 @@ export default function TripList({ trips, onSelectTrip, onCaptureTrip, searchQue
                 onClick={() => onSelectTrip(trip)}
                 className="group relative flex min-h-[148px] rounded-2xl border border-[#EDE5DB] bg-white overflow-hidden hover:shadow-md hover:border-[#D8C7B5] transition-shadow duration-200 cursor-pointer"
               >
-                {/* Art Thumbnail Panel */}
+                {/* Art Thumbnail Panel (Real Photo when uploaded, Mood Gradient otherwise) */}
                 <div
-                  className={`relative w-[110px] flex-shrink-0 flex flex-col justify-between p-3.5 ${mood.artBg} overflow-hidden select-none`}
+                  className={`relative w-[110px] flex-shrink-0 flex flex-col justify-between p-3.5 ${trip.photo_data ? 'bg-[#2B231D]' : mood.artBg} overflow-hidden select-none`}
                 >
-                  <div className={`absolute w-[115px] h-[115px] -right-10 -bottom-12 rounded-full ${mood.artCircle} group-hover:scale-110 transition-transform duration-500 ease-out`} />
-                  <span className="relative z-10 text-3xl leading-none drop-shadow-2xs group-hover:scale-105 group-hover:rotate-3 transition-transform duration-300 ease-out">{mood.icon}</span>
-                  <span className="relative z-10 text-[10px] font-mono text-white font-semibold">
-                    № {String(index + 1).padStart(2, '0')}
+                  {trip.photo_data ? (
+                    <>
+                      <img
+                        src={trip.photo_data}
+                        alt={trip.title}
+                        className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/10 to-black/20" />
+                    </>
+                  ) : (
+                    <div className={`absolute w-[115px] h-[115px] -right-10 -bottom-12 rounded-full ${mood.artCircle} group-hover:scale-110 transition-transform duration-500 ease-out`} />
+                  )}
+                  <span className="relative z-10 text-2xl leading-none drop-shadow-2xs group-hover:scale-105 transition-transform duration-300 ease-out">
+                    {trip.photo_data ? '' : mood.icon}
                   </span>
+                  <div className="relative z-10 flex flex-col gap-1">
+                    {(() => {
+                      const today = new Date().toISOString().split('T')[0]
+                      const start = String(trip.start_date || '').split('T')[0]
+                      if (trip.status === 'planned' || (trip.status !== 'completed' && start > today)) {
+                        return (
+                          <span className="inline-block w-fit px-1.5 py-0.5 rounded bg-white/90 text-[#C9472D] text-[8px] font-mono font-bold uppercase">
+                            Planned
+                          </span>
+                        )
+                      }
+                      return null
+                    })()}
+                    <span className="text-[10px] font-mono text-white font-semibold drop-shadow-2xs">
+                      № {String(index + 1).padStart(2, '0')}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Information Panel */}

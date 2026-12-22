@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { query, initSchema, getDbInfo, getDbHealth } from './db.mjs'
+import { generateIntelligentRoute } from './services/routeEngine.mjs'
+import { buildArchiveModel, generateArchivePdf } from './services/archiveGenerator.mjs'
 
 const app = express()
 const port = process.env.PORT || 8787
@@ -18,7 +20,7 @@ if (!process.env.JWT_SECRET && (process.env.NODE_ENV === 'production' || process
   )
 }
 
-app.use(express.json())
+app.use(express.json({ limit: '6mb' }))
 app.use(cookieParser())
 
 // Anti-caching middleware for all /api endpoints to prevent CDN/browser cache contamination
@@ -104,10 +106,12 @@ async function requireAuth(req, res, next) {
     let queryParams = []
 
     if (userEmail) {
-      querySql = 'SELECT id, name, email, created_at FROM users WHERE LOWER(email) = LOWER($1)'
+      querySql =
+        'SELECT id, name, email, travel_style, home_base, bio, preferred_vehicle, created_at FROM users WHERE LOWER(email) = LOWER($1)'
       queryParams = [userEmail]
     } else {
-      querySql = 'SELECT id, name, email, created_at FROM users WHERE id = $1'
+      querySql =
+        'SELECT id, name, email, travel_style, home_base, bio, preferred_vehicle, created_at FROM users WHERE id = $1'
       queryParams = [decoded.id]
     }
 
@@ -176,7 +180,15 @@ app.post('/api/auth/register', authRateLimiter(20, 15 * 60 * 1000), async (req, 
     res.status(201).json({
       message: 'Account created successfully',
       token,
-      user: { id: user.id, name: user.name, email: user.email },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        travel_style: user.travel_style || 'editorial',
+        home_base: user.home_base || '',
+        bio: user.bio || '',
+        preferred_vehicle: user.preferred_vehicle || 'car',
+      },
     })
   } catch (err) {
     console.error('[Register Error]', err)
@@ -231,7 +243,15 @@ app.post('/api/auth/login', authRateLimiter(20, 15 * 60 * 1000), async (req, res
     res.json({
       message: 'Signed in successfully',
       token,
-      user: { id: user.id, name: user.name, email: user.email },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        travel_style: user.travel_style || 'editorial',
+        home_base: user.home_base || '',
+        bio: user.bio || '',
+        preferred_vehicle: user.preferred_vehicle || 'car',
+      },
     })
   } catch (err) {
     console.error('[Login Error]', err)
@@ -250,14 +270,29 @@ app.post('/api/auth/logout', (_req, res) => {
   res.json({ message: 'Signed out successfully.' })
 })
 
-// Update profile / password
+// Update profile / travel preferences / password
 app.put('/api/auth/profile', requireAuth, async (req, res) => {
   try {
-    const { name, currentPassword, newPassword } = req.body
+    const { name, travel_style, home_base, bio, preferred_vehicle, currentPassword, newPassword } = req.body
     const userEmail = req.user.email.toLowerCase()
+
+    const allowedStyles = ['editorial', 'wanderer', 'minimalist', 'adventurer', 'slow']
+    const allowedVehicles = ['car', 'ev', 'hybrid', 'bike']
 
     if (name && name.trim().length >= 2) {
       await query('UPDATE users SET name = $1 WHERE LOWER(email) = LOWER($2)', [name.trim(), userEmail])
+    }
+    if (travel_style && allowedStyles.includes(travel_style)) {
+      await query('UPDATE users SET travel_style = $1 WHERE LOWER(email) = LOWER($2)', [travel_style, userEmail])
+    }
+    if (typeof home_base === 'string') {
+      await query('UPDATE users SET home_base = $1 WHERE LOWER(email) = LOWER($2)', [home_base.trim().slice(0, 100), userEmail])
+    }
+    if (typeof bio === 'string') {
+      await query('UPDATE users SET bio = $1 WHERE LOWER(email) = LOWER($2)', [bio.trim().slice(0, 280), userEmail])
+    }
+    if (preferred_vehicle && allowedVehicles.includes(preferred_vehicle)) {
+      await query('UPDATE users SET preferred_vehicle = $1 WHERE LOWER(email) = LOWER($2)', [preferred_vehicle, userEmail])
     }
 
     if (newPassword) {
@@ -281,18 +316,34 @@ app.put('/api/auth/profile', requireAuth, async (req, res) => {
       await query('UPDATE users SET password_hash = $1 WHERE LOWER(email) = LOWER($2)', [newHash, userEmail])
     }
 
-    const updated = await query('SELECT id, name, email FROM users WHERE LOWER(email) = LOWER($1)', [userEmail])
+    const updated = await query(
+      'SELECT id, name, email, travel_style, home_base, bio, preferred_vehicle, created_at FROM users WHERE LOWER(email) = LOWER($1)',
+      [userEmail]
+    )
     res.json({ message: 'Profile updated', user: updated.rows[0] })
   } catch (err) {
     res.status(500).json({ error: 'Profile update failed: ' + err.message })
   }
 })
 
+function sanitizePhotoData(raw) {
+  if (!raw || typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!/^data:image\/(jpeg|jpg|png);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) return ''
+  if (trimmed.length > 4.5 * 1024 * 1024) return ''
+  return trimmed
+}
+
+function sanitizeTripStatus(raw) {
+  const s = String(raw || 'auto').toLowerCase()
+  return ['auto', 'completed', 'planned'].includes(s) ? s : 'auto'
+}
+
 // ── User Trips CRUD (Strict User Isolation) ──────────────────────
 app.get('/api/trips', requireAuth, async (req, res) => {
   try {
     const result = await query(
-      'SELECT id, title, location, start_date, end_date, note, mood, created_at FROM trips WHERE (user_email IS NOT NULL AND LOWER(user_email) = LOWER($1)) OR (user_email IS NULL AND user_id = $2) ORDER BY start_date DESC',
+      'SELECT id, title, location, start_date, end_date, note, mood, status, photo_data, highlights, created_at FROM trips WHERE (user_email IS NOT NULL AND LOWER(user_email) = LOWER($1)) OR (user_email IS NULL AND user_id = $2) ORDER BY start_date DESC',
       [req.user.email, req.user.id]
     )
     res.json(result.rows)
@@ -302,18 +353,74 @@ app.get('/api/trips', requireAuth, async (req, res) => {
 })
 
 app.post('/api/trips', requireAuth, async (req, res) => {
-  const { title, location, start_date, end_date, note = '', mood = 'sunny' } = req.body
+  const { title, location, start_date, end_date, note = '', mood = 'sunny', status = 'auto', photo_data = '', highlights = '' } = req.body
   if (!title || !location || !start_date || !end_date) {
     return res.status(400).json({ error: 'Title, location, and dates are required.' })
   }
+  const safePhoto = sanitizePhotoData(photo_data)
+  if (photo_data && !safePhoto) {
+    return res.status(400).json({ error: 'Photo must be a valid JPEG or PNG image under 3 MB.' })
+  }
   try {
     const result = await query(
-      'INSERT INTO trips (user_id, user_email, title, location, start_date, end_date, note, mood) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, title, location, start_date, end_date, note, mood, created_at',
-      [req.user.id, req.user.email.toLowerCase(), title.trim(), location.trim(), start_date, end_date, note.trim(), mood]
+      'INSERT INTO trips (user_id, user_email, title, location, start_date, end_date, note, mood, status, photo_data, highlights) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, title, location, start_date, end_date, note, mood, status, photo_data, highlights, created_at',
+      [
+        req.user.id,
+        req.user.email.toLowerCase(),
+        title.trim(),
+        location.trim(),
+        start_date,
+        end_date,
+        String(note || '').trim(),
+        mood,
+        sanitizeTripStatus(status),
+        safePhoto,
+        String(highlights || '').trim().slice(0, 400),
+      ]
     )
     res.status(201).json(result.rows[0])
   } catch (err) {
     res.status(500).json({ error: 'Failed to save trip: ' + err.message })
+  }
+})
+
+app.put('/api/trips/:id', requireAuth, async (req, res) => {
+  const { title, location, start_date, end_date, note = '', mood = 'sunny', status = 'auto', photo_data, highlights = '' } = req.body
+  if (!title || !location || !start_date || !end_date) {
+    return res.status(400).json({ error: 'Title, location, and dates are required.' })
+  }
+  try {
+    const existingRes = await query(
+      'SELECT photo_data FROM trips WHERE id = $1 AND ((user_email IS NOT NULL AND LOWER(user_email) = LOWER($2)) OR (user_email IS NULL AND user_id = $3))',
+      [req.params.id, req.user.email, req.user.id]
+    )
+    if (!existingRes.rows || existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Trip not found or unauthorized.' })
+    }
+    const nextPhoto = photo_data === undefined ? existingRes.rows[0].photo_data || '' : sanitizePhotoData(photo_data)
+    if (photo_data && !nextPhoto) {
+      return res.status(400).json({ error: 'Photo must be a valid JPEG or PNG image under 3 MB.' })
+    }
+    const result = await query(
+      'UPDATE trips SET title = $1, location = $2, start_date = $3, end_date = $4, note = $5, mood = $6, status = $7, photo_data = $8, highlights = $9 WHERE id = $10 AND ((user_email IS NOT NULL AND LOWER(user_email) = LOWER($11)) OR (user_email IS NULL AND user_id = $12)) RETURNING id, title, location, start_date, end_date, note, mood, status, photo_data, highlights, created_at',
+      [
+        title.trim(),
+        location.trim(),
+        start_date,
+        end_date,
+        String(note || '').trim(),
+        mood,
+        sanitizeTripStatus(status),
+        nextPhoto,
+        String(highlights || '').trim().slice(0, 400),
+        req.params.id,
+        req.user.email,
+        req.user.id,
+      ]
+    )
+    res.json(result.rows[0])
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update trip: ' + err.message })
   }
 })
 
@@ -376,89 +483,160 @@ app.delete('/api/wishlists/:id', requireAuth, async (req, res) => {
   }
 })
 
-// ── AI Route Planner ──────────────────────────────────────────────
-app.post('/api/ai/route', async (req, res) => {
-  const prompt = String(req.body.prompt || '').trim()
-  if (!prompt) return res.status(400).json({ error: 'Tell me where you want to go.' })
-
-  let stops = prompt
-    .split(/\s*(?:->|→|,|\band then\b|\bthen\b)\s*/i)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 8)
-
-  if (process.env.OPENAI_API_KEY) {
-    try {
-      const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-          response_format: { type: 'json_object' },
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Extract a driving itinerary from the user request. Return JSON only in the shape {"stops":["place 1","place 2"]}. Keep at most 8 stops.',
-            },
-            { role: 'user', content: prompt },
-          ],
-        }),
-      })
-      const aiData = await aiRes.json()
-      stops = JSON.parse(aiData.choices?.[0]?.message?.content || '{}').stops || stops
-    } catch (err) {
-      console.error(`AI fallback: ${err.message}`)
-    }
-  }
-
-  if (stops.length < 2) stops = ['Bengaluru', 'Mysuru', 'Coorg']
-
-  const mapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(stops[0])}&destination=${encodeURIComponent(stops.at(-1))}&waypoints=${encodeURIComponent(stops.slice(1, -1).join('|'))}`
-
-  if (!process.env.GOOGLE_MAPS_API_KEY) {
-    return res.json({
-      mode: 'demo',
-      stops,
-      distance: '312 km',
-      duration: '6 hr 48 min',
-      mapsUrl,
-      message: 'Add GOOGLE_MAPS_API_KEY for live routing.',
-    })
-  }
-
+// ── Intelligent AI Route Planner (Authenticated & User-Isolated) ─
+app.post('/api/ai/route', requireAuth, async (req, res) => {
   try {
-    const routeRes = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': process.env.GOOGLE_MAPS_API_KEY,
-        'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline',
+    const prompt = String(req.body.prompt || '').trim()
+    const overrides = req.body.preferences && typeof req.body.preferences === 'object' ? req.body.preferences : {}
+
+    const routeResult = await generateIntelligentRoute({
+      prompt,
+      overrides,
+      userDefaults: {
+        preferred_vehicle: req.user.preferred_vehicle || 'car',
       },
-      body: JSON.stringify({
-        origin: { address: stops[0] },
-        destination: { address: stops.at(-1) },
-        intermediates: stops.slice(1, -1).map((address) => ({ address })),
-        travelMode: 'DRIVE',
-        routingPreference: 'TRAFFIC_AWARE',
-      }),
     })
-    if (!routeRes.ok) throw new Error(await routeRes.text())
-    const route = (await routeRes.json()).routes?.[0]
-    res.json({
-      mode: 'google',
-      stops,
-      distance: `${Math.round(route.distanceMeters / 1000)} km`,
-      duration: route.duration?.replace('s', ' sec'),
-      polyline: route.polyline?.encodedPolyline,
-      mapsUrl,
-    })
+
+    res.json(routeResult)
   } catch (err) {
-    res.status(502).json({ error: `Maps service unavailable: ${err.message}` })
+    const status = err.status || (err.name === 'AbortError' ? 504 : 502)
+    console.error('[AI Route Error]', err.message)
+    res.status(status).json({
+      error:
+        err.name === 'AbortError'
+          ? 'Route calculation timed out. Please try again with a simpler request.'
+          : err.message || 'Unable to generate route right now.',
+    })
   }
+})
+
+// ── Saved Routes CRUD (Strict User Isolation) ─────────────────────
+app.get('/api/routes', requireAuth, async (req, res) => {
+  try {
+    const result = await query(
+      'SELECT id, title, prompt, origin, destination, distance, duration, provider, preferences_json, route_json, created_at FROM saved_routes WHERE (user_email IS NOT NULL AND LOWER(user_email) = LOWER($1)) OR (user_email IS NULL AND user_id = $2) ORDER BY id DESC LIMIT 20',
+      [req.user.email, req.user.id]
+    )
+    const rows = result.rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      prompt: r.prompt,
+      origin: r.origin,
+      destination: r.destination,
+      distance: r.distance,
+      duration: r.duration,
+      provider: r.provider,
+      preferences: JSON.parse(r.preferences_json || '{}'),
+      route: JSON.parse(r.route_json || '{}'),
+      created_at: r.created_at,
+    }))
+    res.json(rows)
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load saved routes: ' + err.message })
+  }
+})
+
+app.post('/api/routes', requireAuth, async (req, res) => {
+  const { title, prompt, route } = req.body
+  if (!route || !route.waypoints || route.waypoints.length < 2) {
+    return res.status(400).json({ error: 'A valid generated route is required to save.' })
+  }
+  const origin = route.waypoints[0]?.name || ''
+  const destination = route.waypoints[route.waypoints.length - 1]?.name || ''
+  const cleanTitle = (title || `${origin} → ${destination}`).trim().slice(0, 120)
+  try {
+    const result = await query(
+      'INSERT INTO saved_routes (user_id, user_email, title, prompt, origin, destination, distance, duration, provider, preferences_json, route_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id, title, prompt, origin, destination, distance, duration, provider, created_at',
+      [
+        req.user.id,
+        req.user.email.toLowerCase(),
+        cleanTitle,
+        String(prompt || '').trim(),
+        origin,
+        destination,
+        route.distance || '',
+        route.duration || '',
+        route.mode || 'osm_live',
+        JSON.stringify(route.intent || {}),
+        JSON.stringify(route),
+      ]
+    )
+    res.status(201).json({ ...result.rows[0], route, preferences: route.intent || {} })
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to save route: ' + err.message })
+  }
+})
+
+app.delete('/api/routes/:id', requireAuth, async (req, res) => {
+  try {
+    const result = await query(
+      'DELETE FROM saved_routes WHERE id = $1 AND ((user_email IS NOT NULL AND LOWER(user_email) = LOWER($2)) OR (user_email IS NULL AND user_id = $3))',
+      [req.params.id, req.user.email, req.user.id]
+    )
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: 'Saved route not found or unauthorized.' })
+    }
+    res.json({ deleted: true })
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete saved route: ' + err.message })
+  }
+})
+
+// ── Personalized Visual Travel Archive & PDF Export ───────────────
+async function loadUserArchiveContext(user, themeOverride = '') {
+  const [tripsRes, wishRes] = await Promise.all([
+    query(
+      'SELECT id, title, location, start_date, end_date, note, mood, status, photo_data, highlights, created_at FROM trips WHERE (user_email IS NOT NULL AND LOWER(user_email) = LOWER($1)) OR (user_email IS NULL AND user_id = $2) ORDER BY start_date DESC',
+      [user.email, user.id]
+    ),
+    query(
+      'SELECT id, title, location, season, vibe, created_at FROM wishlists WHERE (user_email IS NOT NULL AND LOWER(user_email) = LOWER($1)) OR (user_email IS NULL AND user_id = $2) ORDER BY id DESC',
+      [user.email, user.id]
+    ),
+  ])
+  return buildArchiveModel(user, tripsRes.rows || [], wishRes.rows || [], themeOverride)
+}
+
+app.get('/api/archive/data', requireAuth, async (req, res) => {
+  try {
+    const theme = typeof req.query.theme === 'string' ? req.query.theme.trim() : ''
+    const model = await loadUserArchiveContext(req.user, theme)
+    res.json(model)
+  } catch (err) {
+    console.error('[Archive Data Error]', err.message)
+    res.status(500).json({ error: 'Failed to prepare travel archive: ' + err.message })
+  }
+})
+
+app.get('/api/archive/pdf', requireAuth, async (req, res) => {
+  try {
+    const theme = typeof req.query.theme === 'string' ? req.query.theme.trim() : ''
+    const model = await loadUserArchiveContext(req.user, theme)
+    const pdfBuffer = await generateArchivePdf(model)
+    const slug = (req.user.name || 'traveler')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+    const dateStamp = new Date().toISOString().split('T')[0]
+    const filename = `triptrail-archive-${slug || 'journal'}-${dateStamp}.pdf`
+
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
+    res.setHeader('Content-Length', String(pdfBuffer.length))
+    res.send(pdfBuffer)
+  } catch (err) {
+    console.error('[Archive PDF Error]', err.message)
+    res.status(500).json({ error: 'Failed to generate Travel Archive PDF: ' + err.message })
+  }
+})
+
+// Safe capability indicator (never exposes secrets)
+app.get('/api/config/capabilities', requireAuth, (_req, res) => {
+  res.json({
+    googleMapsConfigured: Boolean(process.env.GOOGLE_MAPS_API_KEY),
+    openAiConfigured: Boolean(process.env.OPENAI_API_KEY),
+    routingProvider: process.env.GOOGLE_MAPS_API_KEY ? 'google' : 'osm_live',
+  })
 })
 
 // ── Health & Diagnostics ──────────────────────────────────────────
