@@ -611,7 +611,7 @@ function drawCoverPage(doc, model) {
   cols.forEach((c, idx) => {
     const cx = MARGIN + idx * colW
     if (idx > 0) {
-      doc.save().moveTo(cx, statsY + 4).lineTo(cx, statsY + 44).lineWidth(0.6).strokeColor(theme.ink).opacity(0.2).stroke().restore()
+      doc.save().opacity(0.2).moveTo(cx, statsY + 4).lineTo(cx, statsY + 44).lineWidth(0.6).strokeColor(theme.ink).stroke().restore()
     }
     doc
       .font(theme.fontDisplay)
@@ -1023,12 +1023,12 @@ export async function generateArchivePdf(model) {
               // Subtle dashed connector between scrapbook cards
               doc.save()
               doc
+                .opacity(0.6)
                 .moveTo(PAGE_W / 2, yCursor + cardH + 2)
                 .lineTo(PAGE_W / 2, yCursor + cardH + cardGap - 2)
                 .lineWidth(0.9)
                 .dash(2.5, { space: 2.5 })
                 .strokeColor(theme.accent)
-                .opacity(0.6)
                 .stroke()
               doc.undash()
               doc.restore()
