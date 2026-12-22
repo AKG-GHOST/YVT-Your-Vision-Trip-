@@ -24,7 +24,7 @@ import {
   X,
   RefreshCw,
 } from 'lucide-react'
-import RouteMapView, { CATEGORY_STYLE } from './RouteMapView'
+import RouteMapView, { CATEGORY_STYLE, matchesMapFilter } from './RouteMapView'
 import type { RouteResult, RouteWaypoint, SavedRoute, VehicleType } from '../types'
 
 type Props = {
@@ -228,14 +228,13 @@ export default function RoutePlannerCard({ authFetch, defaultVehicle = 'car' }: 
   }, [])
 
   const recommendedFiltered = (result?.recommendedPlaces || []).filter((p) => {
-    if (activeFilter === 'all') return true
     if (activeFilter === 'route') return false
-    if (activeFilter === 'energy') return p.category === 'charging' || p.category === 'fuel'
-    if (activeFilter === 'stays') return p.category === 'hotel'
-    if (activeFilter === 'food') return p.category === 'restaurant' || p.category === 'cafe' || p.category === 'rest_stop'
-    if (activeFilter === 'scenic') return p.category === 'scenic'
-    return true
+    return matchesMapFilter(p, activeFilter)
   })
+
+  const activeCategoryWaypointCount = (result?.waypoints || []).filter(
+    (w) => matchesMapFilter(w, activeFilter) && w.category !== 'origin' && w.category !== 'destination'
+  ).length
 
   return (
     <motion.section
@@ -865,7 +864,7 @@ export default function RoutePlannerCard({ authFetch, defaultVehicle = 'car' }: 
             </div>
 
             {/* Extra Recommended Places Discovered Along the Route */}
-            {recommendedFiltered.length > 0 && (
+            {recommendedFiltered.length > 0 ? (
               <div>
                 <p className="text-[10px] font-mono uppercase tracking-wider text-[#648499] mb-2">
                   Also Discovered Along Your Corridor ({recommendedFiltered.length})
@@ -914,7 +913,11 @@ export default function RoutePlannerCard({ authFetch, defaultVehicle = 'car' }: 
                   })}
                 </div>
               </div>
-            )}
+            ) : activeFilter !== 'all' && activeFilter !== 'route' && activeCategoryWaypointCount === 0 ? (
+              <div className="px-3.5 py-3 rounded-xl bg-[#FAF8F5] border border-dashed border-[#DDD2C4] text-[11px] text-[#7A6B5C]">
+                No mapped <span className="font-semibold text-[#2B231D]">{MAP_FILTERS.find((f) => f.id === activeFilter)?.label}</span> locations were returned by OpenStreetMap along this corridor. Try refining your route preferences to include this category or switch back to <button type="button" onClick={() => setActiveFilter('all')} className="underline text-[#2D7DD2] font-medium cursor-pointer">All Stops</button>.
+              </div>
+            ) : null}
           </motion.div>
         )}
 

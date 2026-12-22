@@ -88,9 +88,9 @@ html {
   border-radius: 10px;
 }
 
-/* Warm editorial styling for interactive Leaflet map */
+/* Subtle editorial tuning for standard OpenStreetMap tiles (keeps roads & labels crisp) */
 .triptrail-map .leaflet-tile-pane {
-  filter: saturate(0.88) sepia(0.08) contrast(0.98);
+  filter: saturate(0.94) contrast(1.01);
 }
 
 .triptrail-map .leaflet-control-zoom {

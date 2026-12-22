@@ -1043,7 +1043,45 @@ const OSM_HEADERS = {
   Accept: 'application/json',
 }
 
+// Lightweight in-memory TTL cache to respect OpenStreetMap, Nominatim, Overpass & OSRM rate limits
+const geoCache = new Map()
+const GEO_CACHE_TTL_MS = 15 * 60 * 1000
+const GEO_CACHE_MAX_ENTRIES = 250
+
+function cacheGet(key) {
+  const entry = geoCache.get(key)
+  if (!entry) return null
+  if (Date.now() > entry.expiresAt) {
+    geoCache.delete(key)
+    return null
+  }
+  return entry.value
+}
+
+function cacheSet(key, value, ttlMs = GEO_CACHE_TTL_MS) {
+  if (geoCache.size >= GEO_CACHE_MAX_ENTRIES) {
+    const oldestKey = geoCache.keys().next().value
+    if (oldestKey) geoCache.delete(oldestKey)
+  }
+  geoCache.set(key, { value, expiresAt: Date.now() + ttlMs })
+}
+
+function isValidLatLng(lat, lng) {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lng) <= 180
+  )
+}
+
 async function osmGeocodePlace(queryText, biasBounds = null) {
+  const cacheKey = `geo:${queryText.trim().toLowerCase()}:${biasBounds ? `${biasBounds.west.toFixed(1)},${biasBounds.south.toFixed(1)}` : 'global'}`
+  const cached = cacheGet(cacheKey)
+  if (cached) return cached
+
   const params = new URLSearchParams({
     q: queryText,
     format: 'json',
@@ -1065,28 +1103,58 @@ async function osmGeocodePlace(queryText, biasBounds = null) {
     throw new Error(`Could not find location "${queryText}". Try a more specific city or landmark name.`)
   }
   const top = data[0]
-  return {
+  const lat = parseFloat(top.lat)
+  const lng = parseFloat(top.lon)
+  if (!isValidLatLng(lat, lng)) {
+    throw new Error(`Geocoding returned invalid coordinates for "${queryText}".`)
+  }
+  const result = {
     placeId: `osm-${top.osm_type}-${top.osm_id}`,
     name: top.name || queryText,
     address: top.display_name || queryText,
-    lat: parseFloat(top.lat),
-    lng: parseFloat(top.lon),
+    lat,
+    lng,
   }
+  cacheSet(cacheKey, result, 60 * 60 * 1000) // cache city geocodes for 1 hr
+  return result
 }
 
 async function osrmComputeRoute(coords) {
-  const coordStr = coords.map((c) => `${c.lng.toFixed(6)},${c.lat.toFixed(6)}`).join(';')
-  const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=polyline&steps=false`
-  const res = await fetchWithTimeout(url, { headers: OSM_HEADERS }, 12000)
-  if (!res.ok) throw new Error(`Driving routing service unavailable (${res.status}).`)
-  const data = await res.json()
-  if (data.code !== 'Ok' || !data.routes?.length) {
-    throw new Error('No drivable route found between these locations.')
+  const cleanCoords = coords.filter((c) => isValidLatLng(c.lat, c.lng))
+  if (cleanCoords.length < 2) {
+    throw new Error('At least two valid geographical coordinates are required for routing.')
   }
-  return data.routes[0]
+  const coordStr = cleanCoords.map((c) => `${c.lng.toFixed(6)},${c.lat.toFixed(6)}`).join(';')
+  const cacheKey = `osrm:${coordStr}`
+  const cached = cacheGet(cacheKey)
+  if (cached) return cached
+
+  const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=polyline&steps=false`
+  let lastErr = null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchWithTimeout(url, { headers: OSM_HEADERS }, 12000)
+      if (!res.ok) throw new Error(`Driving routing service unavailable (${res.status}).`)
+      const data = await res.json()
+      if (data.code !== 'Ok' || !data.routes?.length || !data.routes[0].geometry) {
+        throw new Error('No drivable road route found between these locations.')
+      }
+      const route = data.routes[0]
+      cacheSet(cacheKey, route)
+      return route
+    } catch (err) {
+      lastErr = err
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 550))
+    }
+  }
+  throw lastErr || new Error('Driving routing service unavailable.')
 }
 
 async function overpassQuery(ql) {
+  const cacheKey = `ov:${ql}`
+  const cached = cacheGet(cacheKey)
+  if (cached) return cached
+
   for (const mirror of OVERPASS_MIRRORS) {
     try {
       const res = await fetchWithTimeout(
@@ -1103,7 +1171,10 @@ async function overpassQuery(ql) {
       )
       if (!res.ok) continue
       const data = await res.json()
-      if (Array.isArray(data.elements)) return data.elements
+      if (Array.isArray(data.elements)) {
+        cacheSet(cacheKey, data.elements)
+        return data.elements
+      }
     } catch {
       // try next mirror
     }
@@ -1117,6 +1188,10 @@ async function nominatimSearchAround(term, category, label, points, limit = 5) {
   const padLat = Math.max(0.08, (b.north - b.south) * 0.15)
   const padLng = Math.max(0.08, (b.east - b.west) * 0.15)
   const viewbox = `${(b.west - padLng).toFixed(4)},${(b.north + padLat).toFixed(4)},${(b.east + padLng).toFixed(4)},${(b.south - padLat).toFixed(4)}`
+  const cacheKey = `nom:${category}:${term.toLowerCase()}:${viewbox}:${limit}`
+  const cached = cacheGet(cacheKey)
+  if (cached) return cached
+
   try {
     const params = new URLSearchParams({
       q: term,
@@ -1135,7 +1210,9 @@ async function nominatimSearchAround(term, category, label, points, limit = 5) {
       const items = await res.json()
       for (const it of items || []) {
         const name = it.name || it.display_name?.split(',')[0]
-        if (!name) continue
+        const lat = parseFloat(it.lat)
+        const lng = parseFloat(it.lon)
+        if (!name || !isValidLatLng(lat, lng)) continue
         results.push({
           id: `nom-${category}-${it.osm_id}`,
           placeId: `osm-${it.osm_type}-${it.osm_id}`,
@@ -1143,8 +1220,8 @@ async function nominatimSearchAround(term, category, label, points, limit = 5) {
           category,
           categoryLabel: label,
           address: it.display_name || '',
-          lat: parseFloat(it.lat),
-          lng: parseFloat(it.lon),
+          lat,
+          lng,
           rating: null,
           userRatingCount: null,
           priceLevel: '',
@@ -1152,11 +1229,12 @@ async function nominatimSearchAround(term, category, label, points, limit = 5) {
           details: [it.type?.replace(/_/g, ' '), it.address?.county || it.address?.city || it.address?.state]
             .filter(Boolean)
             .join(' · '),
-          sourceUrl: `https://www.google.com/maps/search/?api=1&query=${it.lat},${it.lon}`,
+          sourceUrl: `https://www.openstreetmap.org/${it.osm_type}/${it.osm_id}`,
           whyRecommended: label,
           includedInRoute: false,
         })
       }
+      cacheSet(cacheKey, results)
     }
   } catch {
     // ignore individual term lookup failure
@@ -1575,12 +1653,18 @@ async function planWithOsmLive(intent, aiEngine) {
     .slice(0, 6)
 
   // Recompute final driving route through all chosen waypoints for exact leg metrics
-  const finalCoords = [originGeo, ...orderedMids, destGeo]
+  let activeMids = orderedMids
   let finalRoute = initialRoute
-  try {
-    finalRoute = await osrmComputeRoute(finalCoords)
-  } catch {
-    finalRoute = initialRoute
+  let routeRecomputeWarning = ''
+  if (orderedMids.length > explicitMids.length) {
+    try {
+      finalRoute = await osrmComputeRoute([originGeo, ...orderedMids, destGeo])
+    } catch (err) {
+      // Never fake leg distances or polyline for stops that OSRM could not route through
+      activeMids = explicitMids
+      finalRoute = initialRoute
+      routeRecomputeWarning = `Could not route through all suggested intermediate stops (${err.message}). Showing the verified road route and keeping discovered stops as nearby corridor markers.`
+    }
   }
 
   const finalPoints = decodePolyline(finalRoute.geometry)
@@ -1595,10 +1679,10 @@ async function planWithOsmLive(intent, aiEngine) {
       lng: originGeo.lng,
       details: `Departing at ${intent.departureTime}`,
       whyRecommended: 'Your journey starting point',
-      sourceUrl: `https://www.google.com/maps/search/?api=1&query=${originGeo.lat},${originGeo.lng}`,
+      sourceUrl: `https://www.openstreetmap.org/?mlat=${originGeo.lat}&mlon=${originGeo.lng}#map=13/${originGeo.lat}/${originGeo.lng}`,
       includedInRoute: true,
     },
-    ...orderedMids.map(({ _projIdx, _projRatio, _corridorDistKm, ...clean }) => ({
+    ...activeMids.map(({ _projIdx, _projRatio, _corridorDistKm, ...clean }) => ({
       ...clean,
       includedInRoute: true,
     })),
@@ -1612,7 +1696,7 @@ async function planWithOsmLive(intent, aiEngine) {
       lng: destGeo.lng,
       details: 'Final destination',
       whyRecommended: 'Your journey destination',
-      sourceUrl: `https://www.google.com/maps/search/?api=1&query=${destGeo.lat},${destGeo.lng}`,
+      sourceUrl: `https://www.openstreetmap.org/?mlat=${destGeo.lat}&mlon=${destGeo.lng}#map=13/${destGeo.lat}/${destGeo.lng}`,
       includedInRoute: true,
     },
   ]
@@ -1676,13 +1760,14 @@ async function planWithOsmLive(intent, aiEngine) {
 
   return {
     mode: 'osm_live',
-    providerLabel: 'Live OpenStreetMap & OSRM',
+    providerLabel: 'OpenStreetMap & OSRM',
     aiEngine,
     notice:
-      'Using live OpenStreetMap routing & real POI discovery. Configure GOOGLE_MAPS_API_KEY on the server to switch to Google Routes (live traffic) & Google Places ratings.',
+      routeRecomputeWarning ||
+      'Rendered with OpenStreetMap tiles, OSRM road routing, and live Overpass/Nominatim points of interest. No paid map API key required.',
     summary: intent.summary,
     routeDescription: '',
-    warnings: [],
+    warnings: routeRecomputeWarning ? [routeRecomputeWarning] : [],
     intent,
     totalDistanceMeters: routeTotalMeters,
     totalDurationSeconds: routeTotalSec,
